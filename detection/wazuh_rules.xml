@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  Wazuh Custom Rules – Keylogger / Input Capture Detection
+  MITRE ATT&CK: T1056.001 – Input Capture: Keylogging
+  Place in: /var/ossec/etc/rules/local_rules.xml
+  Restart after: systemctl restart wazuh-manager
+-->
+
+<group name="keylogger,mitre_t1056,">
+
+  <!-- ──────────────────────────────────────────────────────────────
+       RULE 100100 – Python process with pynput argument
+       Source: Sysmon EventID 1 (Process Create) via Wazuh agent
+       ─────────────────────────────────────────────────────────────── -->
+  <rule id="100100" level="12">
+    <if_group>sysmon_event1</if_group>
+    <field name="win.eventdata.commandLine" type="pcre2">(?i)(pynput|keyboard\.Listener|GetAsyncKeyState)</field>
+    <description>Possible keylogger: Python loaded pynput or keyboard hook API</description>
+    <mitre>
+      <id>T1056.001</id>
+    </mitre>
+    <group>keylogger,high_severity,</group>
+  </rule>
+
+  <!-- ──────────────────────────────────────────────────────────────
+       RULE 100101 – Keylog output file written to disk
+       Source: Sysmon EventID 11 (File Created)
+       ─────────────────────────────────────────────────────────────── -->
+  <rule id="100101" level="12">
+    <if_group>sysmon_event11</if_group>
+    <field name="win.eventdata.targetFilename" type="pcre2">(?i)(keylog|keystroke|klog|input_capture)</field>
+    <description>Keylogger output file created on disk: $(win.eventdata.targetFilename)</description>
+    <mitre>
+      <id>T1056.001</id>
+    </mitre>
+    <group>keylogger,file_activity,high_severity,</group>
+  </rule>
+
+  <!-- ──────────────────────────────────────────────────────────────
+       RULE 100102 – Unexpected SMTP outbound from non-mail process
+       Source: Sysmon EventID 3 (Network Connection)
+       ─────────────────────────────────────────────────────────────── -->
+  <rule id="100102" level="10">
+    <if_group>sysmon_event3</if_group>
+    <field name="win.eventdata.destinationPort" type="pcre2">^(25|465|587)$</field>
+    <field name="win.eventdata.image" type="pcre2" negate="yes">(?i)(outlook|thunderbird|teams|postfix)</field>
+    <description>Unexpected SMTP outbound from $(win.eventdata.image) – possible exfiltration</description>
+    <mitre>
+      <id>T1048</id>
+      <id>T1056.001</id>
+    </mitre>
+    <group>keylogger,network_exfil,medium_severity,</group>
+  </rule>
+
+  <!-- ──────────────────────────────────────────────────────────────
+       RULE 100103 – Registry Run key persistence (Python/script)
+       Source: Sysmon EventID 13 (Registry Value Set)
+       ─────────────────────────────────────────────────────────────── -->
+  <rule id="100103" level="13">
+    <if_group>sysmon_event13</if_group>
+    <field name="win.eventdata.targetObject" type="pcre2">(?i)\\CurrentVersion\\Run</field>
+    <field name="win.eventdata.details" type="pcre2">(?i)(python|\.py|keylog)</field>
+    <description>Possible keylogger persistence via registry Run key: $(win.eventdata.targetObject)</description>
+    <mitre>
+      <id>T1547.001</id>
+      <id>T1056.001</id>
+    </mitre>
+    <group>keylogger,persistence,high_severity,</group>
+  </rule>
+
+  <!-- ──────────────────────────────────────────────────────────────
+       RULE 100104 – CRITICAL: Composite alert (rules fired on same host)
+       Fires when BOTH 100100 (hook) and 100102 (SMTP) triggered
+       ─────────────────────────────────────────────────────────────── -->
+  <rule id="100104" level="15" frequency="2" timeframe="600">
+    <if_matched_sid>100100</if_matched_sid>
+    <if_matched_sid>100102</if_matched_sid>
+    <same_field>agent.name</same_field>
+    <description>CRITICAL: Keylogger execution AND SMTP exfiltration detected on same host within 10 minutes</description>
+    <mitre>
+      <id>T1056.001</id>
+      <id>T1048</id>
+    </mitre>
+    <group>keylogger,critical_severity,correlation,</group>
+  </rule>
+
+</group>

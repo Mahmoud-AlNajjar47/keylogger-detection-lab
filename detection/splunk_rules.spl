@@ -1,0 +1,77 @@
+# ============================================================
+#  Splunk Detection Rules – Keylogger / Input Capture
+#  MITRE ATT&CK: T1056.001
+# ============================================================
+#
+# Prerequisites
+# -------------
+# • Sysmon logs forwarded to Splunk (index=sysmon or index=windows)
+# • Windows Security Event logs (index=wineventlog)
+# • Endpoint telemetry with process + network events
+#
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 1 – Suspicious Process Using pynput / keyboard Hook
+# Detects: Python process loading known keylogger libraries
+# ────────────────────────────────────────────────────────────
+index=sysmon EventCode=1
+  (CommandLine="*pynput*" OR CommandLine="*keyboard*" OR CommandLine="*GetAsyncKeyState*")
+  Image="*python*"
+| table _time, ComputerName, User, Image, CommandLine, ParentImage
+| eval risk="HIGH – Possible keylogger via pynput"
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 2 – Unusual SMTP Outbound Traffic from Endpoint
+# Detects: Email exfiltration attempt (port 587/465/25)
+# ────────────────────────────────────────────────────────────
+index=sysmon EventCode=3
+  (DestinationPort=587 OR DestinationPort=465 OR DestinationPort=25)
+  NOT (Image="*outlook*" OR Image="*thunderbird*" OR Image="*teams*")
+| stats count by _time, ComputerName, User, Image, DestinationIp, DestinationPort
+| where count > 0
+| eval risk="MEDIUM – Unexpected SMTP from non-mail process"
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 3 – Keylog File Written to Disk
+# Detects: File creation matching common keylogger output names
+# ────────────────────────────────────────────────────────────
+index=sysmon EventCode=11
+  (TargetFilename="*keylog*" OR TargetFilename="*keystroke*" OR TargetFilename="*klog*")
+| table _time, ComputerName, User, Image, TargetFilename
+| eval risk="HIGH – Keylog output file created"
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 4 – SetWindowsHookEx / Low-Level Keyboard Hook (Windows API)
+# Detects: Sysmon capturing WH_KEYBOARD_LL hook installation
+# Note: Requires Sysmon config with RawAccessRead + API monitoring
+# ────────────────────────────────────────────────────────────
+index=sysmon EventCode=10
+  GrantedAccess="0x1fffff"
+  (CallTrace="*SetWindowsHookEx*" OR CallTrace="*WH_KEYBOARD_LL*")
+| table _time, ComputerName, User, SourceImage, TargetImage, CallTrace
+| eval risk="CRITICAL – Low-level keyboard hook installed"
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 5 – Persistence via Registry Run Key
+# Detects: Keylogger adding itself to startup
+# ────────────────────────────────────────────────────────────
+index=sysmon EventCode=13
+  (TargetObject="*\\CurrentVersion\\Run*" OR TargetObject="*\\CurrentVersion\\RunOnce*")
+  (Details="*python*" OR Details="*keylog*" OR Details="*.py*")
+| table _time, ComputerName, User, Image, TargetObject, Details
+| eval risk="HIGH – Suspicious registry persistence"
+
+
+# ────────────────────────────────────────────────────────────
+# RULE 6 – Correlation: Hook + SMTP within 10 minutes (High Confidence)
+# ────────────────────────────────────────────────────────────
+index=sysmon (EventCode=1 CommandLine="*pynput*") OR (EventCode=3 DestinationPort=587)
+| bin _time span=10m
+| stats dc(EventCode) as event_types, values(EventCode) as codes by _time, ComputerName, User
+| where event_types >= 2 AND mvcount(codes) >= 2
+| eval risk="CRITICAL – Keylogger execution AND exfil detected in same window"
